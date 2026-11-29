@@ -1,0 +1,70 @@
+name: Status
+
+# Builds and publishes the status page every 5 minutes, and again whenever an
+# incident issue or its comments change. The page's code is
+# scripts/monitor/status-page.py in jbirky/parallax-presentations.
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+  issues:
+    types: [opened, edited, closed, reopened, labeled, unlabeled, deleted]
+  issue_comment:
+    types: [created, edited, deleted]
+
+concurrency:
+  group: status
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: read
+  pages: write
+  id-token: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: jbirky/parallax-presentations
+          ref: ${{ vars.PARALLAX_REF || 'main' }}
+          sparse-checkout: scripts/monitor
+
+      # The uptime history so far
+      - uses: actions/cache/restore@v4
+        with:
+          path: state.json
+          key: status-state-${{ github.run_id }}
+          restore-keys: status-state-
+
+      - name: Build the page
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SITE: https://parallax-presentations.com
+          # An issue changed: rebuild the page without counting a check
+          NO_CHECK: ${{ (github.event_name == 'issues' || github.event_name == 'issue_comment') && '--no-check' || '' }}
+        run: python3 scripts/monitor/status-page.py --state state.json --out site --issues-repo "$GITHUB_REPOSITORY" $NO_CHECK
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: state.json
+          key: status-state-${{ github.run_id }}
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
